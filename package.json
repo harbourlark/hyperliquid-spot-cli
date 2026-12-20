@@ -1,0 +1,50 @@
+{
+  "name": "hyperliquid-spot-cli",
+  "version": "1.0.0",
+  "description": "TypeScript CLI and library for Hyperliquid spot tokens, market cap, live tickers, HIP-1/HIP-2 deploy auctions, L2 order books, wallet balances, WebSocket streams, and guarded spot orders via @siebly/hyperliquid-api.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "hl-spot": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "node scripts/clean.mjs",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run clean && tsc -p tsconfig.json && node --test \"dist/test/*.test.js\"",
+    "start": "node dist/cli.js",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "hyperliquid",
+    "hyperliquid-spot",
+    "hyperliquid-token",
+    "hyperliquid-api",
+    "hyperliquid-sdk",
+    "hyperliquid-cli",
+    "hyperliquid-websocket",
+    "hip-1",
+    "hip-2",
+    "crypto-trading",
+    "typescript",
+    "cli",
+    "siebly"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@siebly/hyperliquid-api": "^1.0.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

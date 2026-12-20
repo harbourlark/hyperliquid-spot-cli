@@ -1,0 +1,512 @@
+#!/usr/bin/env node
+import {
+  createRestClient,
+  executeSpotOrder,
+  executeSpotTransfer,
+  fetchSpotAuctions,
+  fetchSpotBook,
+  fetchSpotMarkets,
+  fetchTokenReport,
+  fetchWalletSpotBalances,
+  watchSpotPair,
+} from './spot.js';
+import {
+  formatDuration,
+  formatNumber,
+  formatPercent,
+  formatPrice,
+  formatTable,
+  formatUsd,
+  shortenAddress,
+} from './format.js';
+import type { SpotMarketSort } from './types.js';
+
+const VERSION = '1.0.0';
+
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EPIPE') process.exit(0);
+});
+
+function printHelp(): void {
+  console.log(`hl-spot v${VERSION} - Hyperliquid spot token, market cap, auction, and order CLI (@siebly/hyperliquid-api)
+
+Usage:
+  hl-spot <command> [arguments] [options]
+
+Commands:
+  markets                     List Hyperliquid spot markets, prices, 24h volume, and market cap
+    --sort <volume|mcap|change|price>  Sort order (default: volume)
+    --limit <n>                        Max rows to show (default: 20)
+    --quote <USDC|...>                 Filter by quote token
+    --min-vol <usd>                    Minimum 24h notional volume in USD
+    --search <term>                    Filter by symbol, pair, wire coin, or tokenId
+
+  token <symbol|tokenId>      Inspect HIP-1/HIP-2 spot token supply, market cap, FDV, and pairs
+
+  auction                     Show live HIP-1 token deploy and spot pair deploy Dutch auctions
+
+  book <pair>                 Show live spot L2 order book depth, spread, and recent trades
+    --depth <n>                        Levels per side (default: 10)
+    --trades <n>                       Recent trades to display (default: 8)
+
+  balances <0xAddress>        Show zero-API-key wallet spot token holdings with live USD values
+
+  watch <pair>                Stream live spot L2 top-of-book and trades over WebSocket
+    --duration <sec>                   Stream duration in seconds (default: 15)
+
+  order <buy|sell> <pair>     Plan or submit a spot limit/market order (dry-run by default)
+    --size <qty>                       Base token quantity (required)
+    --price <px>                       Limit price (omit for market order)
+    --type <limit|market>              Order type (default: limit if --price given, else market)
+    --tif <GTC|IOC>                    Time in force for limit orders (default: GTC)
+    --post-only                        Maker-only limit order (ALO)
+    --max-slippage <ratio>             Max slippage for market orders (default: 0.01)
+    --live                             Execute live order (requires HYPERLIQUID_PRIVATE_KEY)
+
+  transfer <to-perp|to-spot|send>  Plan or execute a spot USDC or token transfer (dry-run by default)
+    --amount <qty>                     Amount to transfer (required)
+    --token <symbol>                   Token for "send" (default: USDC)
+    --to <0xAddress>                   Recipient address for "send"
+    --live                             Execute live transfer (requires HYPERLIQUID_PRIVATE_KEY)
+
+Global options:
+  --testnet                   Use Hyperliquid testnet instead of mainnet
+  --json                      Output structured JSON
+  --help, -h                  Show this help
+  --version, -v               Show CLI version
+`);
+}
+
+function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string | boolean> } {
+  const positional: string[] = [];
+  const flags = new Map<string, string | boolean>();
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx !== -1) {
+        flags.set(arg.slice(2, eqIdx), arg.slice(eqIdx + 1));
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-')) {
+          flags.set(key, next);
+          i += 1;
+        } else {
+          flags.set(key, true);
+        }
+      }
+    } else if (arg === '-h') {
+      flags.set('help', true);
+    } else if (arg === '-v') {
+      flags.set('version', true);
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  return { positional, flags };
+}
+
+function getStringFlag(flags: Map<string, string | boolean>, key: string): string | undefined {
+  const val = flags.get(key);
+  return typeof val === 'string' ? val : undefined;
+}
+
+function getNumberFlag(flags: Map<string, string | boolean>, key: string, fallback: number): number {
+  const val = getStringFlag(flags, key);
+  if (!val) return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`Invalid numeric value for --${key}: "${val}"`);
+  }
+  return n;
+}
+
+async function main(): Promise<void> {
+  const { positional, flags } = parseArgs(process.argv.slice(2));
+
+  if (flags.get('version')) {
+    console.log(VERSION);
+    return;
+  }
+
+  const command = positional[0];
+  if (!command || flags.get('help')) {
+    printHelp();
+    return;
+  }
+
+  const testnet = Boolean(flags.get('testnet'));
+  const jsonOutput = Boolean(flags.get('json'));
+  const networkLabel = testnet ? 'testnet' : 'mainnet';
+
+  if (command === 'markets') {
+    const sortRaw = (getStringFlag(flags, 'sort') ?? 'volume') as SpotMarketSort;
+    if (!['volume', 'mcap', 'change', 'price'].includes(sortRaw)) {
+      throw new Error(`Invalid --sort value: "${sortRaw}". Use volume, mcap, change, or price.`);
+    }
+    const limit = getNumberFlag(flags, 'limit', 20);
+    const search = getStringFlag(flags, 'search');
+    const quote = getStringFlag(flags, 'quote');
+    const minVolume = flags.has('min-vol') ? getNumberFlag(flags, 'min-vol', 0) : undefined;
+
+    const client = createRestClient({ testnet });
+    const rows = await fetchSpotMarkets(client, { sort: sortRaw, limit, search, quote, minVolume });
+
+    if (jsonOutput) {
+      console.log(JSON.stringify({ network: networkLabel, count: rows.length, markets: rows }, null, 2));
+      return;
+    }
+
+    console.log(`Hyperliquid Spot Markets (${networkLabel}) | sorted by ${sortRaw} | showing ${rows.length}\n`);
+    if (rows.length === 0) {
+      console.log('No spot markets matched your filter.');
+      return;
+    }
+
+    const table = formatTable(
+      ['Pair', 'Coin', 'Price', '24h %', '24h Vol', 'Market Cap', 'FDV'],
+      rows.map((r) => [
+        r.pair,
+        r.coin,
+        formatPrice(r.midPx ?? r.markPx),
+        formatPercent(r.change24hPct),
+        formatUsd(r.dayNtlVlm),
+        r.marketCapUsd > 0 ? formatUsd(r.marketCapUsd) : '-',
+        r.fdvUsd > 0 ? formatUsd(r.fdvUsd) : '-',
+      ]),
+      new Set([2, 3, 4, 5, 6]),
+    );
+    console.log(table);
+    return;
+  }
+
+  if (command === 'token') {
+    const query = positional[1];
+    if (!query) {
+      throw new Error('Missing token symbol or tokenId. Example: hl-spot token HYPE');
+    }
+    const client = createRestClient({ testnet });
+    const report = await fetchTokenReport(client, query);
+
+    if (jsonOutput) {
+      console.log(JSON.stringify({ network: networkLabel, token: report }, null, 2));
+      return;
+    }
+
+    const title = report.fullName ? `${report.name} (${report.fullName})` : report.name;
+    console.log(`Hyperliquid Spot Token: ${title} [${networkLabel}]`);
+    console.log(`Token ID:     ${report.tokenId} (index ${report.index}, canonical: ${report.isCanonical ? 'yes' : 'no'})`);
+    if (report.evmAddress) {
+      console.log(`HyperEVM:     ${report.evmAddress}`);
+    }
+    console.log(`Price:        $${formatPrice(report.midPx ?? report.markPx)} (24h: ${formatPercent(report.change24hPct)})`);
+    console.log(`Market Cap:   ${formatUsd(report.marketCapUsd)}  |  FDV: ${formatUsd(report.fdvUsd)}`);
+    console.log(
+      `Supply:       ${formatNumber(report.circulatingSupply)} circ / ${formatNumber(report.totalSupply)} total / ${formatNumber(report.maxSupply)} max`,
+    );
+    console.log(
+      `Deploy:       ${report.deployTime ?? '-'}  |  Deployer: ${shortenAddress(report.deployer)}  |  Seed USDC: ${formatUsd(report.seededUsdc)}`,
+    );
+    if (report.futureEmissions > 0) {
+      console.log(`Emissions:    ${formatNumber(report.futureEmissions)} future emissions`);
+    }
+
+    if (report.pairs.length > 0) {
+      console.log('\nActive Spot Pairs:');
+      const table = formatTable(
+        ['Pair', 'Coin', 'Mid Price', '24h %', '24h Vol'],
+        report.pairs.map((p) => [
+          p.pair,
+          p.coin,
+          formatPrice(p.midPx ?? p.markPx),
+          formatPercent(p.change24hPct),
+          formatUsd(p.dayNtlVlm),
+        ]),
+        new Set([2, 3, 4]),
+      );
+      console.log(table);
+    }
+    return;
+  }
+
+  if (command === 'auction') {
+    const client = createRestClient({ testnet });
+    const report = await fetchSpotAuctions(client, testnet);
+
+    if (jsonOutput) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+
+    console.log(`Hyperliquid HIP-1 / Spot Deploy Auctions (${networkLabel}) | ${report.checkedAtIso}\n`);
+    const windows = [
+      { label: 'HIP-1 Token Deploy', data: report.tokenDeployAuction },
+      { label: 'Spot Pair Deploy', data: report.pairDeployAuction },
+    ];
+    const table = formatTable(
+      ['Auction', 'Status', 'Start Gas', 'Current Gas', 'End Gas', 'Window Remaining', 'Ends (UTC)'],
+      windows.map(({ label, data }) => [
+        label,
+        data.status.toUpperCase(),
+        `${data.startGas} HYPE`,
+        data.currentGas ? `${data.currentGas} HYPE` : '-',
+        data.endGas ? `${data.endGas} HYPE` : '-',
+        data.status === 'completed' ? '0s' : formatDuration(data.remainingSeconds),
+        data.endTimeIso.replace('T', ' ').slice(0, 19),
+      ]),
+      new Set([2, 3, 4, 5]),
+    );
+    console.log(table);
+    return;
+  }
+
+  if (command === 'book') {
+    const pairQuery = positional[1];
+    if (!pairQuery) {
+      throw new Error('Missing spot pair. Example: hl-spot book HYPE/USDC');
+    }
+    const depth = getNumberFlag(flags, 'depth', 10);
+    const trades = getNumberFlag(flags, 'trades', 8);
+
+    const client = createRestClient({ testnet });
+    const report = await fetchSpotBook(client, pairQuery, { depth, trades });
+
+    if (jsonOutput) {
+      console.log(JSON.stringify({ network: networkLabel, book: report }, null, 2));
+      return;
+    }
+
+    const spreadStr =
+      report.spreadUsd !== null && report.spreadBps !== null
+        ? `$${formatPrice(report.spreadUsd)} (${report.spreadBps.toFixed(2)} bps)`
+        : '-';
+    console.log(`Hyperliquid Spot Order Book: ${report.pair} (${report.coin}) [${networkLabel}]`);
+    console.log(
+      `Best Bid: ${formatPrice(report.bestBid)}  |  Best Ask: ${formatPrice(report.bestAsk)}  |  Mid: ${formatPrice(report.midPx)}  |  Spread: ${spreadStr}\n`,
+    );
+
+    const maxRows = Math.max(report.bids.length, report.asks.length);
+    const bookRows: string[][] = [];
+    for (let i = 0; i < maxRows; i += 1) {
+      const b = report.bids[i];
+      const a = report.asks[i];
+      bookRows.push([
+        b ? formatUsd(b.cumulativeUsd) : '',
+        b ? formatNumber(b.size, 4) : '',
+        b ? formatPrice(b.price) : '',
+        '|',
+        a ? formatPrice(a.price) : '',
+        a ? formatNumber(a.size, 4) : '',
+        a ? formatUsd(a.cumulativeUsd) : '',
+      ]);
+    }
+    console.log(
+      formatTable(
+        ['Bid Cum $', 'Bid Size', 'Bid Px', '|', 'Ask Px', 'Ask Size', 'Ask Cum $'],
+        bookRows,
+        new Set([0, 1, 2, 4, 5, 6]),
+      ),
+    );
+
+    if (report.recentTrades.length > 0) {
+      console.log('\nRecent Spot Trades:');
+      console.log(
+        formatTable(
+          ['Time (UTC)', 'Side', 'Price', 'Size', 'Notional'],
+          report.recentTrades.map((t) => [
+            t.timeIso.slice(11, 19),
+            t.side,
+            formatPrice(t.price),
+            formatNumber(t.size, 4),
+            formatUsd(t.notionalUsd),
+          ]),
+          new Set([2, 3, 4]),
+        ),
+      );
+    }
+    return;
+  }
+
+  if (command === 'balances') {
+    const address = positional[1];
+    if (!address) {
+      throw new Error('Missing wallet address. Example: hl-spot balances 0x...');
+    }
+    const client = createRestClient({ testnet });
+    const report = await fetchWalletSpotBalances(client, address, testnet);
+
+    if (jsonOutput) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+
+    console.log(`Hyperliquid Spot Balances: ${shortenAddress(report.address)} [${networkLabel}]`);
+    console.log(`Total Spot Value: ${formatUsd(report.totalValueUsd)} across ${report.tokenCount} token(s)\n`);
+
+    if (report.balances.length === 0) {
+      console.log('No positive spot token balances found for this address.');
+      return;
+    }
+
+    console.log(
+      formatTable(
+        ['Token', 'Total', 'Available', 'In Orders', 'Price', 'Value USD', 'Share'],
+        report.balances.map((b) => [
+          b.token,
+          formatNumber(b.total, 4),
+          formatNumber(b.available, 4),
+          formatNumber(b.hold, 4),
+          b.priceUsd > 0 ? `$${formatPrice(b.priceUsd)}` : '-',
+          formatUsd(b.valueUsd),
+          `${b.sharePct.toFixed(1)}%`,
+        ]),
+        new Set([1, 2, 3, 4, 5, 6]),
+      ),
+    );
+    return;
+  }
+
+  if (command === 'watch') {
+    const pair = positional[1];
+    if (!pair) {
+      throw new Error('Missing spot pair. Example: hl-spot watch HYPE/USDC --duration 10');
+    }
+    const durationSeconds = getNumberFlag(flags, 'duration', 15);
+    if (!jsonOutput) {
+      console.log(`Streaming ${pair} spot L2 book & trades on ${networkLabel} for ${durationSeconds}s...`);
+    }
+
+    const summary = await watchSpotPair({
+      pair,
+      durationSeconds,
+      testnet,
+      onUpdate: (u) => {
+        if (jsonOutput) {
+          console.log(JSON.stringify(u));
+          return;
+        }
+        const ts = u.timeIso.slice(11, 19);
+        if (u.kind === 'book') {
+          console.log(
+            `[${ts}] BOOK  ${u.pair}  bid ${formatPrice(u.bestBid)}  ask ${formatPrice(u.bestAsk)}  mid ${formatPrice(u.midPx)}  spread ${u.spreadBps?.toFixed(2)} bps`,
+          );
+        } else {
+          console.log(
+            `[${ts}] TRADE ${u.pair}  ${u.side?.padEnd(4)}  ${formatNumber(u.size, 4)} @ ${formatPrice(u.price)} (${formatUsd(u.notionalUsd)})`,
+          );
+        }
+      },
+    });
+
+    if (!jsonOutput) {
+      console.log(`\nStream closed: ${summary.pair} (${summary.coin}), ${summary.updates} updates received.`);
+    }
+    return;
+  }
+
+  if (command === 'order') {
+    const side = positional[1]?.toLowerCase();
+    const pair = positional[2];
+    if ((side !== 'buy' && side !== 'sell') || !pair) {
+      throw new Error('Usage: hl-spot order <buy|sell> <pair> --size <qty> [--price <px>] [--live]');
+    }
+    const size = getStringFlag(flags, 'size');
+    if (!size) {
+      throw new Error('Missing --size <qty>. Example: hl-spot order buy HYPE/USDC --size 1 --price 60');
+    }
+    const price = getStringFlag(flags, 'price');
+    const typeRaw = getStringFlag(flags, 'type') as 'limit' | 'market' | undefined;
+    const tifRaw = getStringFlag(flags, 'tif')?.toUpperCase() as 'GTC' | 'IOC' | undefined;
+    const postOnly = Boolean(flags.get('post-only'));
+    const maxSlippage = flags.has('max-slippage') ? getNumberFlag(flags, 'max-slippage', 0.01) : undefined;
+    const live = Boolean(flags.get('live'));
+
+    const privateKey = process.env.HYPERLIQUID_PRIVATE_KEY;
+    if (live && !privateKey) {
+      throw new Error('Live orders require HYPERLIQUID_PRIVATE_KEY in your environment. Omit --live for a dry run.');
+    }
+
+    const client = createRestClient({ testnet, privateKey: live ? privateKey : undefined });
+    const result = await executeSpotOrder(
+      client,
+      { side, pair, size, price, type: typeRaw, timeInForce: tifRaw, postOnly, maxSlippage, live },
+      testnet,
+    );
+
+    if (jsonOutput) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+
+    const { plan } = result;
+    console.log(`Hyperliquid Spot Order [${plan.mode.toUpperCase()} | ${plan.network}]`);
+    console.log(`Pair:       ${plan.pair} (${plan.coin})`);
+    console.log(`Action:     ${plan.side.toUpperCase()} ${plan.size} (${plan.orderType})`);
+    console.log(`Price:      ${plan.limitPrice ? `$${plan.limitPrice} (limit)` : `~$${formatPrice(plan.referencePrice)} (market ref)`}`);
+    console.log(`Notional:   ${formatUsd(plan.estimatedNotionalUsd)}  |  Est. Spot Fee: ${formatUsd(plan.estimatedFeeUsd)}`);
+    console.log(`SDK Call:   client.${plan.sdkMethod}(${JSON.stringify(plan.payload)})`);
+    if (!live) {
+      console.log('\nDry-run only. Pass --live with HYPERLIQUID_PRIVATE_KEY set to submit.');
+    } else {
+      console.log('\nExchange response:', JSON.stringify(result.response, null, 2));
+    }
+    return;
+  }
+
+  if (command === 'transfer') {
+    const direction = positional[1]?.toLowerCase() as 'to-perp' | 'to-spot' | 'send' | undefined;
+    if (direction !== 'to-perp' && direction !== 'to-spot' && direction !== 'send') {
+      throw new Error('Usage: hl-spot transfer <to-perp|to-spot|send> --amount <qty> [--token USDC] [--to 0x...] [--live]');
+    }
+    const amount = getStringFlag(flags, 'amount');
+    if (!amount) {
+      throw new Error('Missing --amount <qty>. Example: hl-spot transfer to-perp --amount 25');
+    }
+    const token = getStringFlag(flags, 'token');
+    const destination = getStringFlag(flags, 'to');
+    const live = Boolean(flags.get('live'));
+
+    const privateKey = process.env.HYPERLIQUID_PRIVATE_KEY;
+    if (live && !privateKey) {
+      throw new Error('Live transfers require HYPERLIQUID_PRIVATE_KEY in your environment. Omit --live for a dry run.');
+    }
+
+    const client = createRestClient({ testnet, privateKey: live ? privateKey : undefined });
+    const result = await executeSpotTransfer(
+      client,
+      { direction, amount, token, destination, live },
+      testnet,
+    );
+
+    if (jsonOutput) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+
+    const { plan } = result;
+    console.log(`Hyperliquid Spot Transfer [${plan.mode.toUpperCase()} | ${plan.network}]`);
+    console.log(`Direction:  ${plan.direction}`);
+    console.log(`Amount:     ${plan.amount} ${plan.token}`);
+    if (plan.destination) {
+      console.log(`Recipient:  ${plan.destination}`);
+    }
+    console.log(`SDK Call:   client.${plan.sdkMethod}(${JSON.stringify(plan.payload)})`);
+    if (!live) {
+      console.log('\nDry-run only. Pass --live with HYPERLIQUID_PRIVATE_KEY set to execute.');
+    } else {
+      console.log('\nExchange response:', JSON.stringify(result.response, null, 2));
+    }
+    return;
+  }
+
+  throw new Error(`Unknown command: "${command}". Run "hl-spot --help" to see available commands.`);
+}
+
+main().catch((err: unknown) => {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`Error: ${message}`);
+  process.exitCode = 1;
+});
