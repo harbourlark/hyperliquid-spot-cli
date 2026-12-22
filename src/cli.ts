@@ -19,9 +19,25 @@ import {
   formatUsd,
   shortenAddress,
 } from './format.js';
+import {
+  estimateSpotSlippage,
+  scanSpotMarkets,
+  SPOT_SCAN_SORTS,
+  type SpotScanRow,
+  type SpotScanSort,
+  type SpotSlippageReport,
+} from './scan.js';
+import {
+  parseExportFormat,
+  resolveExportFormat,
+  serialiseExport,
+  writeExportFile,
+  type ExportRow,
+} from './export.js';
+import type { SlippageSide } from './liquidity.js';
 import type { SpotMarketSort } from './types.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 process.stdout.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EPIPE') process.exit(0);
@@ -40,6 +56,31 @@ Commands:
     --quote <USDC|...>                 Filter by quote token
     --min-vol <usd>                    Minimum 24h notional volume in USD
     --search <term>                    Filter by symbol, pair, wire coin, or tokenId
+    --out <file>                       Export results to a file
+    --format <csv|json|jsonl>          Export format (default: from file extension, else json)
+
+  scan                        Scan spot pairs by 24h volume, price change, and live L2 book liquidity
+    --sort <volume|mcap|change|losers|price|spread|depth>  Sort order (default: volume)
+    --limit <n>                        Max rows to show (default: 20)
+    --quote <USDC|...>                 Filter by quote token
+    --min-vol <usd>                    Minimum 24h notional volume in USD
+    --search <term>                    Filter by symbol, pair, wire coin, or tokenId
+    --min-change <pct>                 Minimum 24h price change in percent (can be negative)
+    --max-change <pct>                 Maximum 24h price change in percent (can be negative)
+    --book                             Add live L2 spread, depth, and imbalance columns
+    --depth-bps <bps>                  Depth band around the mid price (default: 50)
+    --max-spread-bps <bps>             Keep pairs with a spread at or below this value (implies --book)
+    --min-depth-usd <usd>              Keep pairs with band depth at or above this value (implies --book)
+    --book-limit <n>                   Max candidate pairs whose L2 book is fetched (default: 60)
+    --out <file>                       Export results to a file
+    --format <csv|json|jsonl>          Export format (default: from file extension, else json)
+
+  slippage <buy|sell> <pair>  Estimate market order slippage by walking the live spot L2 book
+    --size-usd <amount>                Order size in quote token notional (USD for USDC pairs)
+    --size <qty>                       Order size in base token quantity
+    --levels                           Show each L2 level consumed by the simulated order
+    --out <file>                       Export the result to a file
+    --format <csv|json|jsonl>          Export format (default: from file extension, else json)
 
   token <symbol|tokenId>      Inspect HIP-1/HIP-2 spot token supply, market cap, FDV, and pairs
 
@@ -90,7 +131,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next && !next.startsWith('-')) {
+        if (next && (!next.startsWith('-') || /^-\d*\.?\d+$/.test(next))) {
           flags.set(key, next);
           i += 1;
         } else {
@@ -124,6 +165,85 @@ function getNumberFlag(flags: Map<string, string | boolean>, key: string, fallba
   return n;
 }
 
+
+function getSignedNumberFlag(flags: Map<string, string | boolean>, key: string): number | undefined {
+  const val = flags.get(key);
+  if (val === undefined) return undefined;
+  const n = typeof val === 'string' ? Number(val) : NaN;
+  if (!Number.isFinite(n)) {
+    throw new Error(`Invalid numeric value for --${key}: "${String(val)}"`);
+  }
+  return n;
+}
+
+function getOptionalPositiveFlag(flags: Map<string, string | boolean>, key: string): number | undefined {
+  if (!flags.has(key)) return undefined;
+  const val = getStringFlag(flags, key);
+  const n = val === undefined ? NaN : Number(val);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Invalid numeric value for --${key}: "${String(val)}"`);
+  }
+  return n;
+}
+
+function marketExportRow(r: SpotScanRow): ExportRow {
+  const row: ExportRow = {
+    pair: r.pair,
+    coin: r.coin,
+    base: r.base,
+    quote: r.quote,
+    price: r.midPx ?? r.markPx,
+    markPx: r.markPx,
+    midPx: r.midPx,
+    change24hPct: r.change24hPct === null ? null : Math.round(r.change24hPct * 10000) / 10000,
+    dayNtlVlm: r.dayNtlVlm,
+    marketCapUsd: r.marketCapUsd,
+    fdvUsd: r.fdvUsd,
+  };
+  if (r.liquidity) {
+    const l = r.liquidity;
+    Object.assign(row, {
+      bestBidPx: l.bestBidPx,
+      bestAskPx: l.bestAskPx,
+      spreadBps: l.spreadBps,
+      depthBandBps: l.depthBandBps,
+      bidDepthUsd: l.bidDepthUsd,
+      askDepthUsd: l.askDepthUsd,
+      depthUsd: l.depthUsd,
+      imbalance: l.imbalance,
+      bandTruncated: l.bandTruncated,
+    });
+  }
+  return row;
+}
+
+function maybeExport(
+  flags: Map<string, string | boolean>,
+  rows: ExportRow[],
+  jsonDocument: unknown,
+): string | null {
+  const out = getStringFlag(flags, 'out');
+  if (flags.has('out') && !out) {
+    throw new Error('Missing file path for --out. Example: --out spot-scan.csv');
+  }
+  const formatFlag = flags.get('format');
+  if (formatFlag !== undefined && !out) {
+    throw new Error('--format requires --out <file>.');
+  }
+  if (!out) return null;
+  const format = resolveExportFormat(out, parseExportFormat(typeof formatFlag === 'string' ? formatFlag : undefined));
+  return writeExportFile(out, serialiseExport(rows, format, undefined, jsonDocument));
+}
+
+function fmtBps(v: number | null | undefined): string {
+  return v === null || v === undefined ? '-' : v.toFixed(2);
+}
+
+function fmtImbalance(v: number | null | undefined): string {
+  if (v === null || v === undefined) return '-';
+  return (v > 0 ? '+' : '') + v.toFixed(2);
+}
+
 async function main(): Promise<void> {
   const { positional, flags } = parseArgs(process.argv.slice(2));
 
@@ -155,8 +275,11 @@ async function main(): Promise<void> {
     const client = createRestClient({ testnet });
     const rows = await fetchSpotMarkets(client, { sort: sortRaw, limit, search, quote, minVolume });
 
+    const marketsDoc = { network: networkLabel, count: rows.length, markets: rows };
+    const marketsFile = maybeExport(flags, rows.map((r) => marketExportRow(r)), marketsDoc);
     if (jsonOutput) {
-      console.log(JSON.stringify({ network: networkLabel, count: rows.length, markets: rows }, null, 2));
+      console.log(JSON.stringify(marketsDoc, null, 2));
+      if (marketsFile) console.error(`Exported ${rows.length} row(s) to ${marketsFile}`);
       return;
     }
 
@@ -180,6 +303,213 @@ async function main(): Promise<void> {
       new Set([2, 3, 4, 5, 6]),
     );
     console.log(table);
+    if (marketsFile) {
+      console.log(`\nExported ${rows.length} row(s) to ${marketsFile}`);
+    }
+    return;
+  }
+
+  if (command === 'scan') {
+    const sortRaw = (getStringFlag(flags, 'sort') ?? 'volume') as SpotScanSort;
+    if (!SPOT_SCAN_SORTS.includes(sortRaw)) {
+      throw new Error(`Invalid --sort value: "${sortRaw}". Use ${SPOT_SCAN_SORTS.join(', ')}.`);
+    }
+    const options = {
+      sort: sortRaw,
+      limit: getNumberFlag(flags, 'limit', 20),
+      quote: getStringFlag(flags, 'quote'),
+      search: getStringFlag(flags, 'search'),
+      minVolume: flags.has('min-vol') ? getNumberFlag(flags, 'min-vol', 0) : undefined,
+      minChange: getSignedNumberFlag(flags, 'min-change'),
+      maxChange: getSignedNumberFlag(flags, 'max-change'),
+      book: Boolean(flags.get('book')),
+      depthBandBps: flags.has('depth-bps') ? getNumberFlag(flags, 'depth-bps', 50) : undefined,
+      maxSpreadBps: getOptionalPositiveFlag(flags, 'max-spread-bps'),
+      minDepthUsd: getOptionalPositiveFlag(flags, 'min-depth-usd'),
+      bookLimit: flags.has('book-limit') ? getNumberFlag(flags, 'book-limit', 60) : undefined,
+    };
+
+    const client = createRestClient({ testnet });
+    const result = await scanSpotMarkets(client, options);
+    const doc = {
+      network: networkLabel,
+      sort: result.sort,
+      bookEnriched: result.bookEnriched,
+      depthBandBps: result.bookEnriched ? result.depthBandBps : null,
+      candidatesChecked: result.candidatesChecked,
+      booksFetched: result.bookEnriched ? result.booksFetched : null,
+      matched: result.matched,
+      count: result.rows.length,
+      markets: result.rows,
+    };
+    const exported = maybeExport(flags, result.rows.map((r) => marketExportRow(r)), doc);
+
+    if (jsonOutput) {
+      console.log(JSON.stringify(doc, null, 2));
+      if (exported) console.error(`Exported ${result.rows.length} row(s) to ${exported}`);
+      return;
+    }
+
+    const bookNote = result.bookEnriched
+      ? ` | L2 books checked: ${result.candidatesChecked} | depth band: ${result.depthBandBps} bps`
+      : '';
+    console.log(
+      `Hyperliquid Spot Scan (${networkLabel}) | sorted by ${result.sort} | matched ${result.matched} | showing ${result.rows.length}${bookNote}
+`,
+    );
+    if (result.rows.length === 0) {
+      console.log('No spot markets matched your filters.');
+    } else if (result.bookEnriched) {
+      console.log(
+        formatTable(
+          ['Pair', 'Coin', 'Price', '24h %', '24h Vol', 'Spread bps', `Depth ${result.depthBandBps}bps`, 'Imbalance'],
+          result.rows.map((r) => [
+            r.pair,
+            r.coin,
+            formatPrice(r.midPx ?? r.markPx),
+            formatPercent(r.change24hPct),
+            formatUsd(r.dayNtlVlm),
+            fmtBps(r.liquidity?.spreadBps),
+            r.liquidity ? formatUsd(r.liquidity.depthUsd) + (r.liquidity.bandTruncated ? '*' : '') : '-',
+            fmtImbalance(r.liquidity?.imbalance),
+          ]),
+          new Set([2, 3, 4, 5, 6, 7]),
+        ),
+      );
+      if (result.rows.some((r) => r.liquidity?.bandTruncated)) {
+        console.log('\n* The visible 20 L2 levels end inside the depth band, so depth may be understated.');
+      }
+      console.log('\nImbalance ranges from -1 (all asks) to +1 (all bids) within the depth band.');
+    } else {
+      console.log(
+        formatTable(
+          ['Pair', 'Coin', 'Price', '24h %', '24h Vol', 'Market Cap', 'FDV'],
+          result.rows.map((r) => [
+            r.pair,
+            r.coin,
+            formatPrice(r.midPx ?? r.markPx),
+            formatPercent(r.change24hPct),
+            formatUsd(r.dayNtlVlm),
+            r.marketCapUsd > 0 ? formatUsd(r.marketCapUsd) : '-',
+            r.fdvUsd > 0 ? formatUsd(r.fdvUsd) : '-',
+          ]),
+          new Set([2, 3, 4, 5, 6]),
+        ),
+      );
+    }
+    if (exported) {
+      console.log(`\nExported ${result.rows.length} row(s) to ${exported}`);
+    }
+    return;
+  }
+
+  if (command === 'slippage') {
+    const sideRaw = (positional[1] ?? '').toLowerCase();
+    const pairQuery = positional[2];
+    if ((sideRaw !== 'buy' && sideRaw !== 'sell') || !pairQuery) {
+      throw new Error('Usage: hl-spot slippage <buy|sell> <pair> (--size-usd <amount> | --size <qty>). Example: hl-spot slippage buy HYPE/USDC --size-usd 25000');
+    }
+    const side = sideRaw as SlippageSide;
+    const sizeQuote = flags.has('size-usd') ? getNumberFlag(flags, 'size-usd', 0) : undefined;
+    const sizeBase = flags.has('size') ? getNumberFlag(flags, 'size', 0) : undefined;
+    if ((sizeQuote === undefined) === (sizeBase === undefined)) {
+      throw new Error('Provide exactly one of --size-usd <amount> or --size <qty>.');
+    }
+    if (sizeQuote === 0 || sizeBase === 0) {
+      throw new Error('Order size must be greater than 0.');
+    }
+
+    const client = createRestClient({ testnet });
+    const report: SpotSlippageReport = await estimateSpotSlippage(client, { side, pair: pairQuery, sizeQuote, sizeBase });
+    const doc = { network: networkLabel, slippage: report };
+    const exportRow: ExportRow = {
+      pair: report.pair,
+      coin: report.coin,
+      side: report.side,
+      requestedQuote: report.requestedQuote,
+      requestedBase: report.requestedBase,
+      midPx: report.midPx,
+      bestBidPx: report.bestBidPx,
+      bestAskPx: report.bestAskPx,
+      vwap: report.vwap,
+      worstPx: report.worstPx,
+      slippageBps: report.slippageBps,
+      impactBps: report.impactBps,
+      slippageCostQuote: report.slippageCostQuote,
+      filledBase: report.filledBase,
+      filledQuote: report.filledQuote,
+      levelsConsumed: report.levelsConsumed,
+      levelsAvailable: report.levelsAvailable,
+      visibleDepthBase: report.visibleDepthBase,
+      visibleDepthQuote: report.visibleDepthQuote,
+      fullyFilled: report.fullyFilled,
+      unfilledQuote: report.unfilledQuote,
+      unfilledBase: report.unfilledBase,
+      bookTimeIso: report.bookTimeIso,
+    };
+    const exported = maybeExport(flags, [exportRow], doc);
+
+    if (jsonOutput) {
+      console.log(JSON.stringify(doc, null, 2));
+      if (exported) console.error(`Exported slippage estimate to ${exported}`);
+      return;
+    }
+
+    const q = report.quote;
+    const sizeLabel =
+      report.requestedQuote !== null
+        ? `${formatNumber(report.requestedQuote, 2)} ${q}`
+        : `${formatNumber(report.requestedBase ?? 0, 6)} ${report.base}`;
+    console.log(`Hyperliquid Spot Slippage Estimate: ${report.side.toUpperCase()} ${sizeLabel} of ${report.pair} (${report.coin}) [${networkLabel}]`);
+    if (report.bookTimeIso) {
+      console.log(`Book snapshot: ${report.bookTimeIso.replace('T', ' ').slice(0, 19)} UTC`);
+    }
+    console.log('');
+    const rows: string[][] = [
+      ['Best bid / best ask', `${formatPrice(report.bestBidPx)} / ${formatPrice(report.bestAskPx)}`],
+      ['Mid price', formatPrice(report.midPx)],
+      ['VWAP', formatPrice(report.vwap)],
+      ['Worst fill price', formatPrice(report.worstPx)],
+      ['Slippage vs mid', report.slippageBps === null ? '-' : `${report.slippageBps.toFixed(2)} bps`],
+      ['Impact vs best ' + (report.side === 'buy' ? 'ask' : 'bid'), report.impactBps === null ? '-' : `${report.impactBps.toFixed(2)} bps`],
+      ['Slippage cost vs mid', report.slippageCostQuote === null ? '-' : `${formatNumber(report.slippageCostQuote, 4)} ${q}`],
+      ['Filled', `${formatNumber(report.filledBase, 6)} ${report.base} for ${formatNumber(report.filledQuote, 2)} ${q}`],
+      ['L2 levels consumed', `${report.levelsConsumed} of ${report.levelsAvailable} visible`],
+      [
+        `Visible ${report.side === 'buy' ? 'ask' : 'bid'} depth`,
+        `${formatNumber(report.visibleDepthBase, 4)} ${report.base} (${formatNumber(report.visibleDepthQuote, 2)} ${q})`,
+      ],
+      ['Visible depth covers order', report.fullyFilled ? 'yes' : 'no'],
+    ];
+    if (!report.fullyFilled) {
+      rows.push([
+        'Unfilled',
+        report.sizeMode === 'quote'
+          ? `${formatNumber(report.unfilledQuote, 2)} ${q}`
+          : `${formatNumber(report.unfilledBase, 6)} ${report.base}`,
+      ]);
+    }
+    console.log(formatTable(['Metric', 'Value'], rows, new Set([1])));
+
+    if (flags.get('levels') && report.fills.length > 0) {
+      console.log('\nLevels consumed:');
+      console.log(
+        formatTable(
+          ['#', 'Price', 'Size', `Notional ${q}`, 'Level used'],
+          report.fills.map((f, i) => [
+            String(i + 1),
+            formatPrice(f.price),
+            formatNumber(f.size, 6),
+            formatNumber(f.notional, 2),
+            `${(f.levelShare * 100).toFixed(1)}%`,
+          ]),
+          new Set([0, 1, 2, 3, 4]),
+        ),
+      );
+    }
+    if (exported) {
+      console.log(`\nExported slippage estimate to ${exported}`);
+    }
     return;
   }
 

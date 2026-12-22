@@ -1,6 +1,6 @@
 # hyperliquid-spot-cli
 
-TypeScript CLI and library for Hyperliquid spot tokens, market cap, live tickers, HIP-1 and HIP-2 deploy auctions, L2 order books, wallet spot balances, WebSocket streams, and guarded spot orders. Built on [`@siebly/hyperliquid-api`](https://www.npmjs.com/package/@siebly/hyperliquid-api), the leading community maintained open-source SDK for Hyperliquid.
+TypeScript CLI and library for Hyperliquid spot tokens, market cap, live tickers, spot liquidity scans, slippage estimates, HIP-1 and HIP-2 deploy auctions, L2 order books, wallet spot balances, WebSocket streams, and guarded spot orders. Built on [`@siebly/hyperliquid-api`](https://www.npmjs.com/package/@siebly/hyperliquid-api), the leading community maintained open-source SDK for Hyperliquid.
 
 ![Hyperliquid Spot CLI live terminal demo](https://raw.githubusercontent.com/harbourlark/hyperliquid-spot-cli/main/assets/demo.gif)
 
@@ -9,6 +9,9 @@ All market data, token supply, auction, order book, wallet balance, and WebSocke
 ## What you can do with `hl-spot`
 
 - **Spot markets and tickers (`markets`)**: rank all Hyperliquid spot pairs by 24h notional volume, circulating market cap, 24h price change, or mid price, with quote filtering (`--quote USDC`), search (`--search HYPE`), and volume thresholds (`--min-vol 100000`).
+- **Spot liquidity scan (`scan`)**: rank and filter Hyperliquid spot pairs by 24h notional volume, 24h price change (gainers and losers), and live L2 order book liquidity, with spread in basis points, depth within a band around the mid price (`--depth-bps`), and bid/ask imbalance via `--book`, `--max-spread-bps`, and `--min-depth-usd`.
+- **Slippage estimates (`slippage`)**: walk the live spot L2 book for a buy or sell size in quote notional (`--size-usd`) or base quantity (`--size`) to see the VWAP, mid price, slippage in basis points, worst fill price, L2 levels consumed, and whether the visible depth covers the order.
+- **Structured exports (`--out`, `--format`)**: save `markets`, `scan`, and `slippage` results as CSV, JSON, or JSONL files for spreadsheets, notebooks, and trading pipelines.
 - **Token analytics (`token`)**: inspect any HIP-1 or HIP-2 spot token by symbol, index, or `tokenId` for circulating supply, total supply, max supply, market cap, FDV, HyperEVM contract link, deploy metadata, and active spot pairs.
 - **HIP-1 and spot pair auctions (`auction`)**: check live Dutch auction gas prices, start and end times, and remaining window duration for both token deployments and spot pair deployments.
 - **Spot order book and trades (`book`)**: view L2 bid and ask depth, cumulative USD liquidity, spread in basis points, and recent spot fills for any pair (`HYPE/USDC`, `PURR/USDC`, `@107`).
@@ -54,6 +57,174 @@ node dist/cli.js watch HYPE/USDC --duration 10
 # Add --testnet to target Hyperliquid testnet, or --json for machine-readable output
 node dist/cli.js markets --testnet --limit 5
 node dist/cli.js token HYPE --json
+```
+
+## Spot liquidity scan
+
+`scan` ranks Hyperliquid spot pairs and, with `--book`, adds live L2 order book liquidity from `RestClient.getOrderBook()`. Spot pairs are requested by their wire coin name from `spotMeta` (for example `@107` for `HYPE/USDC`), so every pair resolves to the correct book. Passing `--max-spread-bps`, `--min-depth-usd`, `--sort spread`, or `--sort depth` turns on book enrichment automatically. Books are fetched for the top candidates by 24h volume, up to `--book-limit` pairs (default 60).
+
+```bash
+# Top spot pairs with live spread, depth within 50 bps of mid, and imbalance
+node dist/cli.js scan --book --limit 8
+
+# Tight, deep spot markets: spread at or below 5 bps and at least $50K depth within 50 bps
+node dist/cli.js scan --min-vol 100000 --book --max-spread-bps 5 --min-depth-usd 50000 --sort spread --limit 8
+
+# Top 24h gainers among spot pairs with at least $250K of 24h volume
+node dist/cli.js scan --sort change --min-vol 250000 --limit 5
+
+# Top 24h losers, and pairs whose 24h change is between -10% and -2%
+node dist/cli.js scan --sort losers --min-vol 100000 --limit 10
+node dist/cli.js scan --max-change -2 --min-change=-10 --min-vol 100000
+
+# Deepest books across the top 120 pairs by volume, using a 25 bps depth band
+node dist/cli.js scan --sort depth --book-limit 120 --depth-bps 25 --limit 10
+```
+
+Depth is the bid plus ask notional within `--depth-bps` of the book mid price. Imbalance is the bid share minus the ask share of that depth, from -1 (all asks) to +1 (all bids). A `*` after the depth marks pairs where the 20 visible L2 levels end inside the band, so the depth shown may be understated.
+
+```text
+$ node dist/cli.js scan --book --limit 8
+Hyperliquid Spot Scan (mainnet) | sorted by volume | matched 60 | showing 8 | L2 books checked: 60 | depth band: 50 bps
+
+Pair       Coin       Price   24h %  24h Vol  Spread bps  Depth 50bps  Imbalance
+---------  -----  ---------  ------  -------  ----------  -----------  ---------
+HYPE/USDC  @107     65.6905  -1.16%  $28.20M        1.98    $169.52K*      -0.79
+UBTC/USDC  @142   45,396.50  +0.44%  $25.27M        0.66    $929.61K*      -0.11
+UETH/USDC  @151    1,467.95  -1.74%  $13.15M        2.04    $853.13K*      +0.19
+USOL/USDC  @156     57.3665  -1.07%   $4.17M        2.44    $233.12K*      +0.10
+HXMR/USDC  @1193    366.525  +0.43%   $4.14M        8.73     $97.41K*      +0.40
+UZEC/USDC  @272      611.69  -5.51%   $2.42M        0.33    $195.55K*      +0.50
+XMR2/USDC  @1189      366.8  +0.31%   $2.28M       52.89      $29.44K      +0.71
+KNTQ/USDC  @334    0.201105  -2.43%   $1.29M        7.46      $27.36K      +0.08
+
+* The visible 20 L2 levels end inside the depth band, so depth may be understated.
+
+Imbalance ranges from -1 (all asks) to +1 (all bids) within the depth band.
+```
+
+```text
+$ node dist/cli.js scan --min-vol 100000 --book --max-spread-bps 5 --min-depth-usd 50000 --sort spread --limit 8
+Hyperliquid Spot Scan (mainnet) | sorted by spread | matched 7 | showing 7 | L2 books checked: 18 | depth band: 50 bps
+
+Pair        Coin      Price   24h %   24h Vol  Spread bps  Depth 50bps  Imbalance
+----------  ----  ---------  ------  --------  ----------  -----------  ---------
+UBTC/USDC   @142  45,393.50  +0.43%   $25.27M        0.22    $927.11K*      -0.16
+HYPE/USDC   @107    65.6855  -1.17%   $28.21M        0.46    $142.83K*      -0.63
+UETH/USDC   @151   1,468.45  -1.71%   $13.15M        0.68    $888.68K*      +0.03
+USDT0/USDC  @166    0.99919  -0.00%  $910.79K        1.00    $468.65K*      +0.09
+UPUMP/USDC  @188   0.002611  -4.98%  $262.73K        1.91     $87.52K*      +0.05
+USOL/USDC   @156    57.3735  -1.06%    $4.17M        3.31    $198.92K*      +0.03
+UZEC/USDC   @272     611.61  -5.54%    $2.42M        4.74    $228.80K*      +0.39
+
+* The visible 20 L2 levels end inside the depth band, so depth may be understated.
+
+Imbalance ranges from -1 (all asks) to +1 (all bids) within the depth band.
+```
+
+```text
+$ node dist/cli.js scan --sort change --min-vol 250000 --limit 5
+Hyperliquid Spot Scan (mainnet) | sorted by change | matched 16 | showing 5
+
+Pair       Coin       Price    24h %   24h Vol  Market Cap       FDV
+---------  -----  ---------  -------  --------  ----------  --------
+TBC/USDC   @1059      2.783  +18.14%  $270.58K    $395.19M  $395.19M
+SEDA/USDC  @256    0.011176   +0.83%  $475.53K      $2.06B    $2.06B
+UBTC/USDC  @142   45,391.50   +0.43%   $25.27M    $953.22B  $953.22B
+HXMR/USDC  @1193     366.49   +0.42%    $4.14M      $7.33B    $7.33B
+XMR2/USDC  @1189      366.8   +0.31%    $2.28M      $7.34B    $7.34B
+```
+
+## Spot slippage estimates
+
+`slippage` simulates a market buy (walking asks) or market sell (walking bids) against the live L2 book and reports the volume weighted average price, slippage against the mid price, impact against the best price on the same side, the estimated slippage cost, the number of visible L2 levels consumed, and whether the visible depth covers the full order. It is read-only and never places orders.
+
+```bash
+# Buy 25,000 USDC of HYPE and show each L2 level consumed
+node dist/cli.js slippage buy HYPE/USDC --size-usd 25000 --levels
+
+# Sell 200,000 PURR, using the wire coin name or the pair name
+node dist/cli.js slippage sell PURR/USDC --size 200000
+node dist/cli.js slippage sell @107 --size 500
+```
+
+```text
+$ node dist/cli.js slippage buy HYPE/USDC --size-usd 25000 --levels
+Hyperliquid Spot Slippage Estimate: BUY 25.00K USDC of HYPE/USDC (@107) [mainnet]
+Book snapshot: 2026-12-22 10:13:34 UTC
+
+Metric                                                Value
+--------------------------  -------------------------------
+Best bid / best ask                          65.67 / 65.684
+Mid price                                            65.677
+VWAP                                                 65.684
+Worst fill price                                     65.684
+Slippage vs mid                                    1.07 bps
+Impact vs best ask                                 0.00 bps
+Slippage cost vs mid                            2.6643 USDC
+Filled                      380.610194 HYPE for 25.00K USDC
+L2 levels consumed                          1 of 20 visible
+Visible ask depth                 2.39K HYPE (157.12K USDC)
+Visible depth covers order                              yes
+
+Levels consumed:
+#   Price        Size  Notional USDC  Level used
+-  ------  ----------  -------------  ----------
+1  65.684  380.610194         25.00K       65.1%
+```
+
+```text
+$ node dist/cli.js slippage sell PURR/USDC --size 200000
+Hyperliquid Spot Slippage Estimate: SELL 200.00K PURR of PURR/USDC (PURR/USDC) [mainnet]
+Book snapshot: 2026-12-22 10:13:36 UTC
+
+Metric                                           Value
+--------------------------  --------------------------
+Best bid / best ask                0.070986 / 0.071046
+Mid price                                     0.071016
+VWAP                                           0.07062
+Worst fill price                              0.070481
+Slippage vs mid                              55.69 bps
+Impact vs best bid                           51.49 bps
+Slippage cost vs mid                      10.4715 USDC
+Filled                      26.48K PURR for 1.87K USDC
+L2 levels consumed                    20 of 20 visible
+Visible bid depth             26.48K PURR (1.87K USDC)
+Visible depth covers order                          no
+Unfilled                                  173.52K PURR
+```
+
+## Structured exports
+
+Add `--out <file>` to `markets`, `scan`, or `slippage` to write results to a file. The format comes from `--format csv|json|jsonl`, otherwise from the file extension, otherwise JSON.
+
+```bash
+node dist/cli.js scan --book --limit 3 --out spot-liquidity.csv
+node dist/cli.js markets --limit 50 --out spot-markets.jsonl
+node dist/cli.js slippage buy HYPE/USDC --size-usd 10000 --out slippage.json
+```
+
+```text
+$ node dist/cli.js scan --book --limit 3 --out spot-liquidity.csv
+Hyperliquid Spot Scan (mainnet) | sorted by volume | matched 60 | showing 3 | L2 books checked: 60 | depth band: 50 bps
+
+Pair       Coin      Price   24h %  24h Vol  Spread bps  Depth 50bps  Imbalance
+---------  ----  ---------  ------  -------  ----------  -----------  ---------
+HYPE/USDC  @107    65.6455  -1.22%  $28.21M        0.46    $174.08K*      -0.83
+UBTC/USDC  @142  45,378.50  +0.40%  $25.27M        1.10    $968.35K*      -0.27
+UETH/USDC  @151   1,467.80  -1.74%  $13.15M        2.73    $852.21K*      +0.12
+
+* The visible 20 L2 levels end inside the depth band, so depth may be understated.
+
+Imbalance ranges from -1 (all asks) to +1 (all bids) within the depth band.
+
+Exported 3 row(s) to spot-liquidity.csv
+
+$ cat spot-liquidity.csv
+pair,coin,base,quote,price,markPx,midPx,change24hPct,dayNtlVlm,marketCapUsd,fdvUsd,bestBidPx,bestAskPx,spreadBps,depthBandBps,bidDepthUsd,askDepthUsd,depthUsd,imbalance,bandTruncated
+HYPE/USDC,@107,HYPE,USDC,65.6455,65.652,65.6455,-1.2202,28207716.11527005,19724132429.759243,65549060007.76608,65.641,65.644,0.457,50,14415,159667.73,174082.73,-0.8344,true
+UBTC/USDC,@142,UBTC,USDC,45378.5,45379,45378.5,0.3982,25273750.827809997,952948499843.7775,952948499843.7786,45376,45381,1.1018,50,353580.4,614771.65,968352.04,-0.2697,true
+UETH/USDC,@151,UETH,USDC,1467.8,1467.9,1467.8,-1.7404,13149326.19485,146779999947.89236,146779999953.09375,1467.6,1468,2.7252,50,477734.22,374477.36,852211.58,0.1212,true
 ```
 
 ## Guarded spot orders and transfers
@@ -121,6 +292,8 @@ import {
   fetchSpotBook,
   fetchWalletSpotBalances,
   planSpotOrder,
+  scanSpotMarkets,
+  estimateSpotSlippage,
 } from 'hyperliquid-spot-cli';
 
 const client = createRestClient({ testnet: false });
@@ -135,6 +308,19 @@ const plan = await planSpotOrder(client, {
   size: '2.5',
   price: '60',
 });
+
+// Spot pairs with tight spreads and deep books
+const liquid = await scanSpotMarkets(client, {
+  minVolume: 100000,
+  book: true,
+  maxSpreadBps: 5,
+  minDepthUsd: 50000,
+  sort: 'spread',
+});
+
+// Estimated slippage for a 25,000 USDC market buy of HYPE
+const slip = await estimateSpotSlippage(client, { side: 'buy', pair: 'HYPE/USDC', sizeQuote: 25000 });
+console.log(liquid.rows.length, slip.vwap, slip.slippageBps, slip.fullyFilled);
 ```
 
 ## Frequently raised questions
@@ -143,14 +329,14 @@ const plan = await planSpotOrder(client, {
 Hyperliquid returns `spotMetaAndAssetCtxs` where the asset context array can contain more entries than `meta.universe`. This library joins each universe entry to its context strictly by wire coin name (`ctx.coin === u.name`, such as `@107` for `HYPE/USDC` or `PURR/USDC`) rather than by array index.
 
 **Do I need a private key or API key to inspect spot tokens and balances?**
-No. `markets`, `token`, `auction`, `book`, `balances`, `watch`, and dry-run `order` / `transfer` calls use public Hyperliquid endpoints through `@siebly/hyperliquid-api`.
+No. `markets`, `scan`, `slippage`, `token`, `auction`, `book`, `balances`, `watch`, and dry-run `order` / `transfer` calls use public Hyperliquid endpoints through `@siebly/hyperliquid-api`.
 
 **Can I use this with Hyperliquid testnet?**
 Yes. Pass `--testnet` to any CLI command, or pass `{ testnet: true }` to `createRestClient` and `watchSpotPair`.
 
 ## SDK documentation and resources
 
-- [Hyperliquid TypeScript SDK Documentation](https://docs.siebly.com/hyperliquid/)
+- [Hyperliquid TypeScript SDK docs](https://docs.siebly.com/hyperliquid/)
 - [`@siebly/hyperliquid-api` on npm](https://www.npmjs.com/package/@siebly/hyperliquid-api)
 - [Siebly SDKs](https://siebly.com)
 
