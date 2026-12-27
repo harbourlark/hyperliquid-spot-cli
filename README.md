@@ -23,6 +23,19 @@ All market data, token supply, auction, order book, wallet balance, and WebSocke
 
 Requires Node.js 20 or later.
 
+From npm, with Node.js 20 or newer:
+
+```bash
+# Run without installing
+npx --yes hyperliquid-spot-cli --help
+
+# Or install globally, which adds the hl-spot command
+npm install -g hyperliquid-spot-cli
+hl-spot --help
+```
+
+Or from a clone of this repository:
+
 ```bash
 git clone https://github.com/harbourlark/hyperliquid-spot-cli.git
 cd hyperliquid-spot-cli
