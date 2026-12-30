@@ -16,6 +16,7 @@ All market data, token supply, auction, order book, wallet balance, and WebSocke
 - **HIP-1 and spot pair auctions (`auction`)**: check live Dutch auction gas prices, start and end times, and remaining window duration for both token deployments and spot pair deployments.
 - **Spot order book and trades (`book`)**: view L2 bid and ask depth, cumulative USD liquidity, spread in basis points, and recent spot fills for any pair (`HYPE/USDC`, `PURR/USDC`, `@107`).
 - **Wallet spot balances (`balances`)**: read any 0x address's spot holdings with live USD valuation, available vs in-order quantities, and portfolio share.
+- **Wallet spot activity (`fills`, `orders`)**: read paginated public spot trade history and open spot orders, with per-pair summaries, filters and CSV, JSON or JSONL exports.
 - **Live WebSocket feed (`watch`)**: stream real-time L2 top-of-book updates and spot trades over `WebsocketClient`, with clean NDJSON output via `--json`.
 - **Guarded spot orders and transfers (`order`, `transfer`)**: preview exact `@siebly/hyperliquid-api` payloads, size rounding (`szDecimals`), notional value, and estimated spot fees in dry-run mode before passing `--live`.
 
@@ -207,9 +208,38 @@ Visible depth covers order                          no
 Unfilled                                  173.52K PURR
 ```
 
+## Wallet spot trade history and open orders
+
+`fills` and `orders` read any public Hyperliquid wallet address without a private key. They resolve internal spot identifiers such as `@107` to readable pairs such as `HYPE/USDC` and exclude perpetual, HIP-3 and outcome markets.
+
+```bash
+# Spot fills from the last 24 hours, newest first
+node dist/cli.js fills 0xfefefefefefefefefefefefefefefefefefefefe
+
+# Per-pair bought and sold quantities, average prices and net quote cash flow
+node dist/cli.js fills 0xfefefefefefefefefefefefefefefefefefefefe --hours 168 --view summary
+
+# Export all matching HYPE spot fills in a UTC date range
+node dist/cli.js fills 0xfefefefefefefefefefefefefefefefefefefefe --pair HYPE --from 2026-12-01 --to 2026-12-02 --out hype-fills.csv
+
+# Open spot sell orders, including attached child orders
+node dist/cli.js orders 0xfefefefefefefefefefefefefefefefefefefefe --side sell
+
+# Summarise open spot orders per pair as JSON
+node dist/cli.js orders 0xfefefefefefefefefefefefefefefefefefefefe --pair HYPE/USDC,PURR/USDC --view summary --json
+```
+
+A bare token passed to `--pair` selects every spot pair with that base token. Add `--side buy|sell` or `--min-notional <amount>` to filter either command. Time bounds are inclusive. Use `--max-pages` (1 to 10, default 5) to change how many pages of fills are retrieved; pagination overlaps the last timestamp and deduplicates fills.
+
+All notionals are gross values in each pair's quote token. `netQuoteCashFlow` is the value sold minus the value bought over the retrieved fills. It does not include transfers or changes to balances outside that range.
+
+`--limit` changes only the number of detail rows displayed. Exports write every matching row, and `--view summary` applies to both the display and the export. JSON exports preserve the report metadata, including whether the history is complete. CSV and JSONL export individual rows.
+
+The `fills` command reads from the start of the requested range. If it reaches the page limit, the JSON report sets `complete` to `false` and the CLI prints a warning to stderr. Narrow the range to retrieve the rest. Hyperliquid only retains a wallet's 10,000 most recent fills, so even a completed request covers only retained history.
+
 ## Structured exports
 
-Add `--out <file>` to `markets`, `scan`, or `slippage` to write results to a file. The format comes from `--format csv|json|jsonl`, otherwise from the file extension, otherwise JSON.
+Add `--out <file>` to `markets`, `scan`, `fills`, `orders`, or `slippage` to write results to a file. The format comes from `--format csv|json|jsonl`, otherwise from the file extension, otherwise JSON.
 
 ```bash
 node dist/cli.js scan --book --limit 3 --out spot-liquidity.csv
@@ -334,6 +364,21 @@ const liquid = await scanSpotMarkets(client, {
 // Estimated slippage for a 25,000 USDC market buy of HYPE
 const slip = await estimateSpotSlippage(client, { side: 'buy', pair: 'HYPE/USDC', sizeQuote: 25000 });
 console.log(liquid.rows.length, slip.vwap, slip.slippageBps, slip.fullyFilled);
+```
+
+### Read wallet spot activity from TypeScript
+
+```typescript
+import { createRestClient, fetchWalletSpotFills, fetchWalletSpotOrders } from 'hyperliquid-spot-cli';
+
+const client = createRestClient();
+const address = '0xfefefefefefefefefefefefefefefefefefefefe';
+
+const history = await fetchWalletSpotFills(client, address, { pair: 'HYPE/USDC' });
+console.log(history.summary, history.complete);
+
+const orders = await fetchWalletSpotOrders(client, address, { side: 'buy' });
+console.log(orders.orders);
 ```
 
 ## Frequently raised questions

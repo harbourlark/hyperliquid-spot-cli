@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runWalletActivityCommand } from './wallet-activity-cli.js';
 import {
   createRestClient,
   executeSpotOrder,
@@ -91,6 +92,22 @@ Commands:
     --trades <n>                       Recent trades to display (default: 8)
 
   balances <0xAddress>        Show zero-API-key wallet spot token holdings with live USD values
+
+  fills <0xAddress>           Show public wallet spot trade history with per-pair summaries
+    --hours <n>                        Look back this many hours (default: 24)
+    --from <time>                      Start: YYYY-MM-DD (UTC), ISO timestamp, or Unix milliseconds
+    --to <time>                        End of the time range (default: now)
+    --max-pages <n>                    Maximum pages of 2000 fills to retrieve, 1 to 10 (default: 5)
+  orders <0xAddress>          Show public wallet open spot orders, including attached child orders
+
+  fills and orders filters and output:
+    --pair <pairs>                     Comma-separated pairs, wire names, or base tokens
+    --side <buy|sell>                  Filter by side
+    --min-notional <amount>            Minimum notional in the pair's quote token
+    --limit <n>                        Maximum detail rows to display (default: 20)
+    --view <details|summary>           Show individual rows or per-pair summaries
+    --out <file>                       Export all matching rows to a file
+    --format <csv|json|jsonl>          Export format (default: from file extension, else json)
 
   watch <pair>                Stream live spot L2 top-of-book and trades over WebSocket
     --duration <sec>                   Stream duration in seconds (default: 15)
@@ -696,6 +713,11 @@ async function main(): Promise<void> {
         new Set([1, 2, 3, 4, 5, 6]),
       ),
     );
+    return;
+  }
+
+  if (command === 'fills' || command === 'orders') {
+    await runWalletActivityCommand(positional, flags);
     return;
   }
 
