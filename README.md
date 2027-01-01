@@ -15,6 +15,7 @@ All market data, token supply, auction, order book, wallet balance, and WebSocke
 - **Token analytics (`token`)**: inspect any HIP-1 or HIP-2 spot token by symbol, index, or `tokenId` for circulating supply, total supply, max supply, market cap, FDV, HyperEVM contract link, deploy metadata, and active spot pairs.
 - **HIP-1 and spot pair auctions (`auction`)**: check live Dutch auction gas prices, start and end times, and remaining window duration for both token deployments and spot pair deployments.
 - **Spot order book and trades (`book`)**: view L2 bid and ask depth, cumulative USD liquidity, spread in basis points, and recent spot fills for any pair (`HYPE/USDC`, `PURR/USDC`, `@107`).
+- **Historical spot candles (`candles`):** download, resample and export OHLCV data, calculate SMA and RSI, find gaps, and maintain an incremental local archive.
 - **Wallet spot balances (`balances`)**: read any 0x address's spot holdings with live USD valuation, available vs in-order quantities, and portfolio share.
 - **Wallet spot activity (`fills`, `orders`)**: read paginated public spot trade history and open spot orders, with per-pair summaries, filters and CSV, JSON or JSONL exports.
 - **Live WebSocket feed (`watch`)**: stream real-time L2 top-of-book updates and spot trades over `WebsocketClient`, with clean NDJSON output via `--json`.
@@ -237,9 +238,41 @@ All notionals are gross values in each pair's quote token. `netQuoteCashFlow` is
 
 The `fills` command reads from the start of the requested range. If it reaches the page limit, the JSON report sets `complete` to `false` and the CLI prints a warning to stderr. Narrow the range to retrieve the rest. Hyperliquid only retains a wallet's 10,000 most recent fills, so even a completed request covers only retained history.
 
+## Historical spot candles
+
+Download public OHLCV candles for Hyperliquid spot markets without an API key. Use a readable pair such as `HYPE/USDC`; the CLI resolves it to the exchange's spot identifier (`@107`), so you get spot data rather than the perpetual market with the same name.
+
+```bash
+# Latest hourly candles
+hl-spot candles HYPE/USDC --interval 1h --count 24
+
+# Daily candles for a UTC date range, exported for charting
+hl-spot candles PURR/USDC --interval 1d --from 2026-12-01 --to 2026-12-31 --closed-only --out purr-daily.csv
+
+# Combine hourly candles into six-hour UTC buckets and add a 14-period SMA and RSI
+hl-spot candles HYPE/USDC --interval 1h --count 240 --aggregate 6h --indicators 14 --out hype-6h.jsonl
+
+# Keep a local archive and update it incrementally
+hl-spot candles HYPE/USDC --interval 5m --count 500 --archive data/hype-5m.json
+
+# Read the saved archive without a network connection
+hl-spot candles HYPE/USDC --interval 5m --archive data/hype-5m.json --offline --view summary
+
+# Inspect intervals with no returned candles
+hl-spot candles HYPE/USDC --interval 1h --count 168 --view gaps
+```
+
+Both ends of a time range are inclusive. The report includes every returned candle that overlaps the range, so the first candle can start slightly before `--from`, and a date given as `--to` means midnight UTC at the start of that date. Timestamps must be `YYYY-MM-DD`, ISO timestamps with a timezone, or Unix milliseconds.
+
+Hyperliquid retains a limited number of recent candles for each interval, usually the latest 5,000. The CLI pages backwards when the exchange has more data available. Saving to `--archive` preserves previously downloaded candles after the exchange removes them, if you synchronise the archive regularly enough. Later runs download only earlier uncovered data and refresh the newest candles, replacing candles that were previously open. Archives are written atomically and are tied to one spot pair, interval and network. The first candle included when extending an archive backwards may extend its stored coverage by one interval.
+
+Resampling groups candles into UTC buckets; weekly buckets start on Monday. The target duration must be a larger whole multiple of a fixed source interval. Monthly candles are available with `--interval 1M` but cannot be resampled. A resampled candle is marked `partial` when it is still open, extends beyond the requested range, or lacks some source intervals. Missing intervals are reported as gaps between returned source candles and are never filled with invented prices. `--closed-only` excludes candles that are still open.
+
+The summary includes a volume-weighted typical price, calculated from each candle's high, low and close, and the maximum drawdown between closing prices (starting from the first opening price). SMA and RSI are calculated only from the candles in the requested report; RSI uses Wilder's smoothing. `--limit` affects only the displayed detail rows, while `--out` exports every matching row.
+
 ## Structured exports
 
-Add `--out <file>` to `markets`, `scan`, `fills`, `orders`, or `slippage` to write results to a file. The format comes from `--format csv|json|jsonl`, otherwise from the file extension, otherwise JSON.
+Add `--out <file>` to `markets`, `scan`, `candles`, `fills`, `orders`, or `slippage` to write results to a file. The format comes from `--format csv|json|jsonl`, otherwise from the file extension, otherwise JSON.
 
 ```bash
 node dist/cli.js scan --book --limit 3 --out spot-liquidity.csv

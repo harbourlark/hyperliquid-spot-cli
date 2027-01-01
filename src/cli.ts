@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runCandlesCommand } from './candles-cli.js';
 import { runWalletActivityCommand } from './wallet-activity-cli.js';
 import {
   createRestClient,
@@ -106,6 +107,21 @@ Commands:
     --min-notional <amount>            Minimum notional in the pair's quote token
     --limit <n>                        Maximum detail rows to display (default: 20)
     --view <details|summary>           Show individual rows or per-pair summaries
+    --out <file>                       Export all matching rows to a file
+    --format <csv|json|jsonl>          Export format (default: from file extension, else json)
+
+  candles <pair>              Show historical spot OHLCV candles, indicators and gaps
+    --interval <interval>              1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 8h, 12h, 1d, 3d, 1w, 1M (default: 1h)
+    --count <n>                        Recent intervals to retrieve (default: 24)
+    --from <time>                      Start: YYYY-MM-DD (UTC), ISO timestamp, or Unix milliseconds
+    --to <time>                        End of the time range (default: now)
+    --aggregate <duration>             Resample into larger UTC buckets, for example 6h or 2d
+    --indicators <period>              Add a simple moving average and RSI
+    --closed-only                      Exclude candles that are still open
+    --archive <file>                   Maintain an incremental local candle archive
+    --offline                          Read the archive without network requests
+    --view <details|summary|gaps>      Show candles, a range summary or gaps
+    --limit <n>                        Latest candles to display (default: 24)
     --out <file>                       Export all matching rows to a file
     --format <csv|json|jsonl>          Export format (default: from file extension, else json)
 
@@ -718,6 +734,11 @@ async function main(): Promise<void> {
 
   if (command === 'fills' || command === 'orders') {
     await runWalletActivityCommand(positional, flags);
+    return;
+  }
+
+  if (command === 'candles') {
+    await runCandlesCommand(positional, flags);
     return;
   }
 
