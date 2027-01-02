@@ -6,3 +6,4 @@ export * from './scan.js';
 export * from './export.js';
 export * from './wallet-activity.js';
 export * from './candles.js';
+export * from './portfolio.js';

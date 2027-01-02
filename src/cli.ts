@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runPortfolioCommand } from './portfolio-cli.js';
 import { runCandlesCommand } from './candles-cli.js';
 import { runWalletActivityCommand } from './wallet-activity-cli.js';
 import {
@@ -60,6 +61,18 @@ Commands:
     --search <term>                    Filter by symbol, pair, wire coin, or tokenId
     --out <file>                       Export results to a file
     --format <csv|json|jsonl>          Export format (default: from file extension, else json)
+
+  portfolio <address> [...]   Combine spot balances across wallets and optional subaccounts
+    --wallets-file <file>              Read wallet addresses from a text file
+    --subaccounts                      Include subaccounts without counting wallets twice
+    --token <A,B>                      Filter by token name or index
+    --save <file>                      Save a new snapshot for offline analysis
+    --input <file>                     Read a saved snapshot offline
+    --compare <file>                   Compare with an earlier snapshot
+    --view <tokens|wallets|changes>    Display and export view
+    --limit <n>                        Max table rows (default: 20)
+    --out <file>                       Export results to a file
+    --format <csv|json|jsonl>          Export format
 
   scan                        Scan spot pairs by 24h volume, price change, and live L2 book liquidity
     --sort <volume|mcap|change|losers|price|spread|depth>  Sort order (default: volume)
@@ -734,6 +747,11 @@ async function main(): Promise<void> {
 
   if (command === 'fills' || command === 'orders') {
     await runWalletActivityCommand(positional, flags);
+    return;
+  }
+
+  if (command === 'portfolio') {
+    await runPortfolioCommand(positional, flags);
     return;
   }
 

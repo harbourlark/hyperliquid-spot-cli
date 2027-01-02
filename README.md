@@ -209,6 +209,36 @@ Visible depth covers order                          no
 Unfilled                                  173.52K PURR
 ```
 
+## Combined spot portfolio across wallets
+
+`portfolio` combines public spot balances from several wallets into one report. Add `--subaccounts` to include the subaccounts of each address. Wallets are grouped by address, so a wallet listed twice or supplied alongside its master account is counted once. You can supply up to 50 addresses, or up to 1,000 accounts including discovered subaccounts.
+
+```bash
+hl-spot portfolio 0x1111111111111111111111111111111111111111 0x2222222222222222222222222222222222222222 --subaccounts --save snapshots/before.json
+
+# One address per line; lines starting with # are ignored
+hl-spot portfolio --wallets-file wallets.txt --view wallets --out wallets.csv
+
+# Read a saved snapshot offline
+hl-spot portfolio --input snapshots/before.json --token HYPE,USDC --json
+
+# Fetch current balances and compare with the saved snapshot
+hl-spot portfolio 0x1111111111111111111111111111111111111111 0x2222222222222222222222222222222222222222 --subaccounts --compare snapshots/before.json --save snapshots/after.json
+
+# Compare two saved snapshots offline
+hl-spot portfolio --input snapshots/after.json --compare snapshots/before.json --out changes.csv
+```
+
+USDC is valued at 1 USD. Other tokens use the midpoint of a spot pair, falling back to its mark price when there is no midpoint. The command follows the shortest chain of pairs to USDC in either direction and chooses the pair with the highest traded value when several routes have the same length. A token without a route to USDC remains in the report with a null value and is excluded from the USD totals.
+
+Tokens are matched by their Hyperliquid token index, including when two tokens share a name. Negative balances reported for portfolio margin accounts are retained. Available quantity is calculated separately for each wallet as the balance minus the held amount, with a minimum of zero. Each snapshot fetches one market-data response; wallet requests still happen at slightly different times, and discovered subaccount balances come from the subaccounts response.
+
+`--token` accepts comma-separated names or token indices. `--limit` affects only the table; `--json` output and CSV and JSONL exports contain all matching rows, and CSV and JSONL use the selected `--view`. Saved snapshots always contain the complete portfolio, regardless of the token filter. `--save` refuses to overwrite an existing file.
+
+Comparisons require the same network and the same set of wallets. When both snapshots have a price, the quantity effect uses the later price and the price effect applies the price difference to the earlier quantity. If a token gains or loses its price while held, that change is reported separately. A transfer between two included wallets cancels out in the combined quantity. These changes describe differences between snapshots and do not classify trades or transfers.
+
+From TypeScript, use `fetchSpotPortfolioSnapshot()`, `buildSpotPortfolioReport()` and `compareSpotPortfolios()`. They call [Siebly's Hyperliquid SDK](https://docs.siebly.com/hyperliquid/) through `getSpotBalances()`, `getSpotAssetContexts()` and `getSubAccounts()`. No API key is required for these public reads.
+
 ## Wallet spot trade history and open orders
 
 `fills` and `orders` read any public Hyperliquid wallet address without a private key. They resolve internal spot identifiers such as `@107` to readable pairs such as `HYPE/USDC` and exclude perpetual, HIP-3 and outcome markets.
